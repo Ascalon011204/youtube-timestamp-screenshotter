@@ -2,10 +2,13 @@ import os
 import re
 import time
 import threading
+import csv
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 import tkinter as tk
 from tkinter import messagebox
 from selenium import webdriver
+from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.chrome.options import Options
 from webdriver_manager.chrome import ChromeDriverManager
@@ -20,9 +23,13 @@ class YouTubeTimeEstimatorApp:
         self.target_time = None
         self.reload_time = None
         self.count = 0
-        self.max_count = 120
+        self.max_count = 180
         self.driver = None
         self.thread = None
+        self.output_dir = None
+        self.observations_file = None
+        self.estimate_file = None
+        self.current_url = None
         
         self.screenshot_dir = os.path.join(os.path.dirname(__file__), "screenshots")
         self.log_file = os.path.join(os.path.dirname(__file__), "log.txt")
@@ -58,7 +65,9 @@ class YouTubeTimeEstimatorApp:
         self.lbl_target.grid(row=2, column=1, sticky="w", pady=5)
         
         tk.Label(frame, text="実行回数:", font=("Arial", 10)).grid(row=3, column=0, sticky="e", pady=5)
-        self.lbl_count = tk.Label(frame, text="0 / 120", font=("Arial", 12, "bold"))
+        self.lbl_count = tk.Label(
+            frame, text=f"0 / {self.max_count}", font=("Arial", 12, "bold")
+        )
         self.lbl_count.grid(row=3, column=1, sticky="w", pady=5)
 
         self.lbl_status = tk.Label(self.root, text="待機中...", font=("Arial", 10))
@@ -126,21 +135,195 @@ class YouTubeTimeEstimatorApp:
         self.log("プロセス停止")
 
     def get_next_times(self, now: datetime):
-        # 次の05秒または55秒を計算
-        if now.second < 5:
-            target = now.replace(second=5, microsecond=0)
-        elif now.second < 55:
-            target = now.replace(second=55, microsecond=0)
-        else:
-            target = (now + timedelta(minutes=1)).replace(second=5, microsecond=0)
+        # 毎分55秒、次の分の00秒、05秒の順で撮影する
+        current_minute = now.replace(second=0, microsecond=0)
+        candidates = (
+            current_minute.replace(second=5),
+            current_minute.replace(second=55),
+            current_minute + timedelta(minutes=1),
+        )
+        target = next(candidate for candidate in candidates if candidate > now)
             
         # リロード時刻はターゲットの3秒前
         reload_time = target - timedelta(seconds=3)
         return target, reload_time
 
-    def sanitize_filename(self, url):
-        suffix = url[-10:] if len(url) >= 10 else url
-        return re.sub(r'[\\/:*?"<>|]', '_', suffix)
+    def get_output_key(self, url):
+        """Return a stable, filesystem-safe key for the supplied URL."""
+        path_parts = [part for part in urlparse(url).path.split("/") if part]
+        resource_id = path_parts[-1] if path_parts else url
+        suffix = resource_id[-10:] if len(resource_id) >= 10 else resource_id
+        return re.sub(r'[\\/:*?"<>|]', "_", suffix) or "unknown"
+
+    def prepare_output_directory(self, url):
+        output_key = self.get_output_key(url)
+        self.output_dir = os.path.join(self.screenshot_dir, output_key)
+        self.observations_file = os.path.join(self.output_dir, "observations.tsv")
+        self.estimate_file = os.path.join(
+            self.output_dir, "estimated_post_time.txt"
+        )
+        self.current_url = url
+        os.makedirs(self.output_dir, exist_ok=True)
+        return output_key
+
+    def extract_relative_time(self):
+        """Read YouTube's displayed relative time directly from the page DOM."""
+        selectors = (
+            "ytd-backstage-post-renderer #published-time-text",
+            "yt-formatted-string#published-time-text",
+            "#published-time-text",
+        )
+        for selector in selectors:
+            for element in self.driver.find_elements(By.CSS_SELECTOR, selector):
+                text = " ".join(element.text.split())
+                if self.parse_relative_time(text):
+                    return text
+        return ""
+
+    @staticmethod
+    def parse_relative_time(text):
+        """Convert a Japanese/English relative time label to a range width."""
+        normalized = text.strip().replace(" ", "")
+        japanese_units = {
+            "秒": 1,
+            "分": 60,
+            "時間": 60 * 60,
+            "日": 24 * 60 * 60,
+            "週間": 7 * 24 * 60 * 60,
+            "週": 7 * 24 * 60 * 60,
+            "か月": 30 * 24 * 60 * 60,
+            "ヶ月": 30 * 24 * 60 * 60,
+            "月": 30 * 24 * 60 * 60,
+            "年": 365 * 24 * 60 * 60,
+        }
+        match = re.search(
+            r"(\d+)(秒|分|時間|日|週間|週|か月|ヶ月|月|年)前", normalized
+        )
+        if match:
+            amount = int(match.group(1))
+            return amount, japanese_units[match.group(2)]
+
+        english = re.search(
+            r"(\d+)\s*(second|minute|hour|day|week|month|year)s?\s*ago",
+            text,
+            re.IGNORECASE,
+        )
+        if english:
+            units = {
+                "second": 1,
+                "minute": 60,
+                "hour": 60 * 60,
+                "day": 24 * 60 * 60,
+                "week": 7 * 24 * 60 * 60,
+                "month": 30 * 24 * 60 * 60,
+                "year": 365 * 24 * 60 * 60,
+            }
+            return int(english.group(1)), units[english.group(2).lower()]
+        return None
+
+    def record_observation(self, capture_time, relative_text, filename):
+        parsed = self.parse_relative_time(relative_text)
+        if not parsed:
+            self.log(f"相対時間を解析できませんでした: {relative_text or '(取得なし)'}")
+            return
+
+        amount, unit_seconds = parsed
+        file_exists = os.path.exists(self.observations_file)
+        with open(self.observations_file, "a", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, delimiter="\t")
+            if not file_exists:
+                writer.writerow(
+                    [
+                        "capture_time",
+                        "relative_text",
+                        "amount",
+                        "unit_seconds",
+                        "screenshot",
+                    ]
+                )
+            writer.writerow(
+                [
+                    capture_time.isoformat(timespec="milliseconds"),
+                    relative_text,
+                    amount,
+                    unit_seconds,
+                    filename,
+                ]
+            )
+        self.update_estimate_file()
+
+    def load_observations(self):
+        if not self.observations_file or not os.path.exists(self.observations_file):
+            return []
+        observations = []
+        with open(self.observations_file, "r", encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f, delimiter="\t"):
+                try:
+                    observations.append(
+                        {
+                            "capture_time": datetime.fromisoformat(row["capture_time"]),
+                            "relative_text": row["relative_text"],
+                            "amount": int(row["amount"]),
+                            "unit_seconds": int(row["unit_seconds"]),
+                        }
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
+        return observations
+
+    def update_estimate_file(self):
+        observations = self.load_observations()
+        if not observations:
+            return
+
+        lower_bounds = []
+        upper_bounds = []
+        for item in observations:
+            unit = timedelta(seconds=item["unit_seconds"])
+            capture_time = item["capture_time"]
+            # "N hours ago" means elapsed time is from N to N+1 hours.
+            lower_bounds.append(capture_time - unit * (item["amount"] + 1))
+            upper_bounds.append(capture_time - unit * item["amount"])
+
+        earliest = max(lower_bounds)
+        latest = min(upper_bounds)
+        lines = [
+            "YouTube投稿時刻 推定結果",
+            "=" * 32,
+            f"URL: {self.current_url}",
+            f"更新日時: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"観測数: {len(observations)}",
+            f"最新表示: {observations[-1]['relative_text']}",
+            "",
+        ]
+        if earliest <= latest:
+            estimated = earliest + (latest - earliest) / 2
+            precision = (latest - earliest).total_seconds()
+            lines.extend(
+                [
+                    f"推定投稿時刻: {estimated.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}",
+                    f"推定範囲（最早）: {earliest.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}",
+                    f"推定範囲（最遅）: {latest.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}",
+                    f"推定幅: {precision:.3f} 秒",
+                    "",
+                    "注: YouTubeの相対時間表示が経過時間を切り捨てて表示する",
+                    "前提で計算しています。月・年表示は概算です。",
+                ]
+            )
+            self.log(
+                f"投稿時刻推定: {estimated.strftime('%Y-%m-%d %H:%M:%S')} "
+                f"(幅 {precision:.3f}秒)"
+            )
+        else:
+            lines.extend(
+                [
+                    "推定不能: 観測結果の時間範囲が一致しません。",
+                    "ページ表示またはPC時刻を確認してください。",
+                ]
+            )
+
+        with open(self.estimate_file, "w", encoding="utf-8-sig") as f:
+            f.write("\n".join(lines) + "\n")
 
     def init_browser(self):
         self.log("ブラウザを起動しています...")
@@ -160,6 +343,8 @@ class YouTubeTimeEstimatorApp:
             return None
 
     def process_loop(self, url):
+        output_key = self.prepare_output_directory(url)
+        self.log(f"出力先: screenshots/{output_key}")
         self.driver = self.init_browser()
         if not self.driver:
             self.root.after(0, self.stop_process)
@@ -212,16 +397,22 @@ class YouTubeTimeEstimatorApp:
                     
                 # 撮影実行フェーズ (ターゲット時刻ジャスト)
                 actual_capture_time = datetime.now()
-                # ファイル名はターゲット時刻を基準にする (例: 05秒または55秒)
+                # ファイル名はターゲット時刻を基準にする (00秒、05秒、55秒)
                 filename_time_str = self.target_time.strftime("%Y%m%d%H%M%S")
-                url_suffix = self.sanitize_filename(url)
-                filename = f"{filename_time_str}_{url_suffix}.png"
-                filepath = os.path.join(self.screenshot_dir, filename)
+                filename = f"{filename_time_str}_{output_key}.png"
+                filepath = os.path.join(self.output_dir, filename)
                 
                 try:
                     self.driver.save_screenshot(filepath)
+                    relative_text = self.extract_relative_time()
                     diff = (actual_capture_time - self.target_time).total_seconds()
-                    self.log(f"スクリーンショット取得: {filename} (ズレ: {diff:.3f}秒)")
+                    self.log(
+                        f"スクリーンショット取得: {filename} "
+                        f"(ズレ: {diff:.3f}秒, 表示: {relative_text or '取得失敗'})"
+                    )
+                    self.record_observation(
+                        actual_capture_time, relative_text, filename
+                    )
                     self.count += 1
                 except Exception as e:
                     self.log(f"スクリーンショット保存エラー: {e}")
@@ -232,7 +423,7 @@ class YouTubeTimeEstimatorApp:
                 self.driver = None
             self.log("ブラウザを終了しました。")
             if self.count >= self.max_count:
-                self.log("規定回数(120回)の実行が完了しました。")
+                self.log(f"規定回数({self.max_count}回)の実行が完了しました。")
             self.root.after(0, self.stop_process)
 
 if __name__ == "__main__":

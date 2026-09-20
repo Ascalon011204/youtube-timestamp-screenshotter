@@ -1,3 +1,5 @@
 screenshots/
 log.txt
 1st/
+.venv/
+__pycache__/
