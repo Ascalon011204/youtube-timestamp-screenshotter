@@ -28,26 +28,40 @@ class RetentionTests(unittest.TestCase):
     def test_rolling_retention_and_final_pair(self):
         self.capture(0, "1時間前", "old.png")
         self.capture(10, "1時間前", "before.png")
-        self.assertEqual(self.images(), {"before.png"})
+        self.assertEqual(self.images(), {"old.png", "before.png"})
         self.capture(60, "2時間前", "after.png")
         self.capture(70, "2時間前", "latest.png")
-        self.assertEqual(self.images(), {"before.png", "after.png", "latest.png"})
+        self.assertEqual(self.images(), {"old.png", "before.png", "after.png", "latest.png"})
+        self.capture(80, "2時間前", "extra.png")
+        self.capture(90, "2時間前", "extra2.png")
+        self.capture(100, "2時間前", "extra3.png")
         self.app.prune_images(final=True)
-        self.assertEqual(self.images(), {"before.png", "after.png"})
+        self.assertEqual(self.images(), {"old.png", "before.png", "after.png", "latest.png"})
         self.assertTrue(Path(self.app.observations_file).exists())
         self.assertTrue(Path(self.app.estimate_file).exists())
 
     def test_exactly_51_seconds_keeps_pair(self):
+        self.capture(-5, "1時間前", "before_prev.png")
         self.capture(0, "1時間前", "before.png")
         self.capture(51, "2時間前", "after.png")
+        self.capture(56, "2時間前", "after_next.png")
         self.app.prune_images(final=True)
-        self.assertEqual(len(self.images()), 2)
+        self.assertEqual(len(self.images()), 4)
 
     def test_over_51_seconds_deletes_all(self):
+        self.capture(-5, "1時間前", "before_prev.png")
         self.capture(0, "1時間前", "before.png")
         self.capture(52, "2時間前", "after.png")
+        self.capture(57, "2時間前", "after_next.png")
         self.app.prune_images(final=True)
         self.assertEqual(self.images(), set())
+
+    def test_incomplete_four_images_are_not_retained(self):
+        self.capture(-5, "1時間前", "before_prev.png")
+        self.capture(0, "1時間前", "before.png")
+        self.capture(50, "2時間前", "after.png")
+        self.app.prune_images(final=True)
+        self.assertFalse(self.images())
 
     def test_unparseable_capture_deleted_on_exit(self):
         self.capture(0, "取得失敗", "invalid.png")

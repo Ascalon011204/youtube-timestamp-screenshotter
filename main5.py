@@ -19,7 +19,7 @@ from webdriver_manager.chrome import ChromeDriverManager
 class YouTubeTimeEstimatorApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("YouTube Time Estimator (Save only transition pair / 51 seconds)")
+        self.root.title("YouTube Time Estimator (Save four transition images / 51 seconds)")
         self.root.geometry("500x470")
 
         self.running = False
@@ -388,11 +388,16 @@ class YouTubeTimeEstimatorApp:
             f.write("\n".join(lines) + "\n")
 
     def prune_images(self, final=False):
-        """今回撮影した画像だけを整理。途中は候補2枚と最新1枚を保持。"""
+        """今回撮影した画像だけを整理。途中は候補4枚と次の候補用の最新3枚を保持。"""
         observations = self.load_observations()
         best = None
-        for before, after in zip(observations, observations[1:]):
+        # 切り替わりの直前2枚・直後2枚がそろった組だけを候補にする。
+        for index in range(1, len(observations) - 2):
+            before_prev, before, after, after_next = observations[index - 1:index + 3]
             if (before["amount"], before["unit_seconds"]) == (after["amount"], after["unit_seconds"]):
+                continue
+            key = lambda item: (item["amount"], item["unit_seconds"])
+            if key(before_prev) != key(before) or key(after_next) != key(after):
                 continue
             bounds = []
             for item in (before, after):
@@ -400,8 +405,8 @@ class YouTubeTimeEstimatorApp:
                 bounds.append((item["capture_time"] - unit * (item["amount"] + 1),
                                item["capture_time"] - unit * item["amount"]))
             width = (min(b[1] for b in bounds) - max(b[0] for b in bounds)).total_seconds()
-            names = {before["screenshot"], after["screenshot"]}
-            if (0 <= width <= 51 and len(names) == 2
+            names = {item["screenshot"] for item in (before_prev, before, after, after_next)}
+            if (0 <= width <= 51 and len(names) == 4
                     and names <= self.session_images
                     and all((Path(self.output_dir) / name).is_file() for name in names)):
                 if best is None or width < best[0]:
@@ -409,7 +414,7 @@ class YouTubeTimeEstimatorApp:
         valid = self.estimate_precision is not None and 0 <= self.estimate_precision <= 51
         keep = set(best[1]) if best is not None and (not final or valid) else set()
         if not final and observations:
-            keep.add(observations[-1]["screenshot"])
+            keep.update(item["screenshot"] for item in observations[-3:])
         root = Path(self.output_dir).resolve()
         for name in list(self.session_images - keep):
             path = (root / name).resolve()
@@ -421,7 +426,7 @@ class YouTubeTimeEstimatorApp:
             except OSError as error:
                 self.log(f"画像削除に失敗: {name}: {error}")
         if final:
-            self.log(f"画像整理完了: 保持対象 {len(keep)}枚（推定幅51秒以下かつ切り替わり前後の2枚がある場合のみ保存）。")
+            self.log(f"画像整理完了: 保持対象 {len(keep)}枚（推定幅51秒以下かつ切り替わり前2枚・後2枚の計4枚がある場合のみ保存）。")
 
     def should_continue(self, now, relative_text=""):
         if relative_text:
