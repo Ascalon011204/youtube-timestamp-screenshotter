@@ -1,0 +1,89 @@
+import tempfile
+import unittest
+from pathlib import Path
+from datetime import datetime, timedelta
+from unittest.mock import Mock
+from main5 import YouTubeTimeEstimatorApp
+
+class RetentionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.app = YouTubeTimeEstimatorApp.__new__(YouTubeTimeEstimatorApp)
+        self.app.log = Mock()
+        self.app.screenshot_dir = self.tmp.name
+        self.app.prepare_output_directory("https://www.youtube.com/post/example")
+        self.app.estimate_precision = None
+        self.now = datetime(2026, 10, 30, 12)
+
+    def capture(self, seconds, label, name):
+        (Path(self.app.output_dir) / name).write_bytes(b"test image")
+        self.app.session_images.add(name)
+        self.app.record_observation(self.now + timedelta(seconds=seconds), label, name)
+        self.app.prune_images()
+
+    def images(self):
+        return {p.name for p in Path(self.app.output_dir).glob("*.png")}
+
+    def test_rolling_retention_and_final_pair(self):
+        self.capture(0, "1時間前", "old.png")
+        self.capture(10, "1時間前", "before.png")
+        self.assertEqual(self.images(), {"before.png"})
+        self.capture(60, "2時間前", "after.png")
+        self.capture(70, "2時間前", "latest.png")
+        self.assertEqual(self.images(), {"before.png", "after.png", "latest.png"})
+        self.app.prune_images(final=True)
+        self.assertEqual(self.images(), {"before.png", "after.png"})
+        self.assertTrue(Path(self.app.observations_file).exists())
+        self.assertTrue(Path(self.app.estimate_file).exists())
+
+    def test_exactly_51_seconds_keeps_pair(self):
+        self.capture(0, "1時間前", "before.png")
+        self.capture(51, "2時間前", "after.png")
+        self.app.prune_images(final=True)
+        self.assertEqual(len(self.images()), 2)
+
+    def test_over_51_seconds_deletes_all(self):
+        self.capture(0, "1時間前", "before.png")
+        self.capture(52, "2時間前", "after.png")
+        self.app.prune_images(final=True)
+        self.assertEqual(self.images(), set())
+
+    def test_unparseable_capture_deleted_on_exit(self):
+        self.capture(0, "取得失敗", "invalid.png")
+        self.app.prune_images(final=True)
+        self.assertFalse(self.images())
+
+    def test_inconsistent_estimate_deletes_even_good_pair(self):
+        self.capture(0, "1時間前", "before.png")
+        self.capture(50, "2時間前", "after.png")
+        self.capture(60, "10時間前", "invalid.png")
+        self.assertIsNone(self.app.estimate_precision)
+        self.app.prune_images(final=True)
+        self.assertFalse(self.images())
+
+    def test_other_images_untouched(self):
+        outside = Path(self.tmp.name) / "previous.png"
+        outside.write_bytes(b"previous")
+        untracked = Path(self.app.output_dir) / "untracked.png"
+        untracked.write_bytes(b"untracked")
+        self.capture(0, "1時間前", "ours.png")
+        self.app.prune_images(final=True)
+        self.assertEqual(outside.read_bytes(), b"previous")
+        self.assertEqual(untracked.read_bytes(), b"untracked")
+
+    def test_path_escape_rejected(self):
+        outside = Path(self.app.output_dir).parent / "outside.png"
+        outside.write_bytes(b"safe")
+        self.app.session_images.add("../outside.png")
+        with self.assertRaises(ValueError):
+            self.app.prune_images(final=True)
+        self.assertEqual(outside.read_bytes(), b"safe")
+
+    def test_session_directories_are_unique(self):
+        old = self.app.output_dir
+        self.app.prepare_output_directory("https://www.youtube.com/post/example")
+        self.assertNotEqual(old, self.app.output_dir)
+
+if __name__ == "__main__":
+    unittest.main()
