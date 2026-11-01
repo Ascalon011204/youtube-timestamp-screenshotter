@@ -147,11 +147,30 @@ class YouTubeTimeEstimatorApp:
         datetime.now() + duration
         return hours
 
+    @staticmethod
+    def normalize_url(value):
+        url = value.strip()
+        if not url or any(char.isspace() for char in url):
+            raise ValueError("URLを入力してください。URL内に空白は使用できません。")
+        if url.startswith("//"):
+            url = "https:" + url
+        elif "://" not in url:
+            url = "https://" + url
+        parsed = urlparse(url)
+        if (parsed.scheme.lower() not in ("http", "https") or not parsed.hostname
+                or "." not in parsed.hostname or parsed.username or parsed.password):
+            raise ValueError("有効なhttp/httpsのURLを入力してください。")
+        # 不正なポート指定は開始前に検出する。
+        parsed.port
+        return url
+
     def start_process(self):
-        url = self.url_var.get().strip()
-        if not url:
-            messagebox.showerror("エラー", "URLを入力してください。")
+        try:
+            url = self.normalize_url(self.url_var.get())
+        except ValueError as error:
+            messagebox.showerror("エラー", str(error))
             return
+        self.url_var.set(url)
 
         if self.thread and self.thread.is_alive():
             messagebox.showinfo("待機", "前の処理が終了するまでお待ちください。")

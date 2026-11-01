@@ -12,3 +12,5 @@ run_main5.bat で起動します。main4.pyをコピーした版で、自動延�
 ## ブラウザー起動
 
 main5はSelenium標準のドライバー管理を使用し、webdriver-managerの共有ロックには依存しません。同時起動時はデバッグポートを自動割り当てします。起動方式の変更はmain5だけに適用しています。
+
+URLの `https://` は省略可能です。`www.youtube.com/post/...` や `youtube.com/post/...` は開始時に `https://` を補完します。
