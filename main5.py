@@ -12,9 +12,7 @@ import tkinter as tk
 from tkinter import messagebox
 from selenium import webdriver
 from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.chrome.options import Options
-from webdriver_manager.chrome import ChromeDriverManager
 
 class YouTubeTimeEstimatorApp:
     def __init__(self, root):
@@ -472,13 +470,14 @@ class YouTubeTimeEstimatorApp:
         self.log("ブラウザを起動しています...")
         options = Options()
         options.add_argument('--headless')  # 画面非表示
+        options.add_argument('--remote-debugging-port=0')  # 同時起動時もポートを個別に割り当てる
         options.add_argument('--disable-gpu')
         options.add_argument('--no-sandbox')
         options.add_argument('--window-size=1920,1080')
 
         try:
-            service = Service(ChromeDriverManager().install())
-            driver = webdriver.Chrome(service=service, options=options)
+            # Selenium標準の管理機能を使い、webdriver-managerの共有ロックに依存しない。
+            driver = webdriver.Chrome(options=options)
             driver.implicitly_wait(10)
             return driver
         except Exception as e:
@@ -491,7 +490,8 @@ class YouTubeTimeEstimatorApp:
         self.driver = self.init_browser()
         if not self.driver:
             self.root.after(0, self.stop_process)
-            messagebox.showerror("エラー", "ブラウザの起動に失敗しました。ログを確認してください。")
+            self.root.after(0, lambda: messagebox.showerror(
+                "エラー", "ブラウザの起動に失敗しました。ログを確認してください。"))
             return
 
         is_first_access = True
