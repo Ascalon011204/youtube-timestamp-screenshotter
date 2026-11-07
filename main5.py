@@ -21,10 +21,12 @@ class YouTubeTimeEstimatorApp:
         self.root.geometry("500x470")
 
         self.running = False
+        self.finish_ready = False
         self.target_time = None
         self.reload_time = None
         self.count = 0
         self.max_count = 180
+        self.finish_ready = False
         self.estimate_precision = None
         self.check_deadline = None
         self.extension_started = False
@@ -32,6 +34,7 @@ class YouTubeTimeEstimatorApp:
         self.fixed_hours = None
         self.driver = None
         self.thread = None
+        self.capture_lock = threading.Lock()
         self.output_dir = None
         self.observations_file = None
         self.estimate_file = None
@@ -66,6 +69,9 @@ class YouTubeTimeEstimatorApp:
         # Start/Stop Button
         self.btn_start = tk.Button(self.root, text="開始", font=("Arial", 12, "bold"), bg="#4CAF50", fg="white", command=self.toggle_process)
         self.btn_start.pack(pady=10)
+        self.btn_finish = tk.Button(self.root, text="終了（4枚を保存）", state="disabled",
+                                    command=self.finish_capture)
+        self.btn_finish.pack(pady=2)
 
         # Info Labels
         frame = tk.Frame(self.root)
@@ -103,6 +109,7 @@ class YouTubeTimeEstimatorApp:
             print(f"Log write error: {e}")
 
     def update_ui_loop(self):
+        self.btn_finish.config(state="normal" if self.running and self.finish_ready else "disabled")
         # Update current time
         now = datetime.now()
         self.lbl_now.config(text=now.strftime("%Y-%m-%d %H:%M:%S.%f")[:-4])
@@ -175,6 +182,7 @@ class YouTubeTimeEstimatorApp:
         if self.thread and self.thread.is_alive():
             messagebox.showinfo("待機", "前の処理が終了するまでお待ちください。")
             return
+        self.finish_ready = False
         self.estimate_precision = None
         self.check_deadline = None
         self.extension_started = False
@@ -198,10 +206,22 @@ class YouTubeTimeEstimatorApp:
         self.thread = threading.Thread(target=self.process_loop, args=(url,), daemon=True)
         self.thread.start()
 
+    def finish_capture(self):
+        # 観測更新と同時に終了判定を行わない。
+        with self.capture_lock:
+            if not self.running or not self.finish_ready:
+                return
+            self.running = False
+        self.btn_finish.config(state="disabled")
+        self.btn_start.config(state="disabled")
+        self.lbl_status.config(text="4枚を保存して終了しています...")
+        self.log("終了ボタン: 推定幅51秒以下・前後各2枚の取得済み条件で終了します。")
+
     def stop_process(self):
         self.running = False
         self.update_duration_controls()
-        self.btn_start.config(text="開始", bg="#4CAF50")
+        self.btn_start.config(text="開始", bg="#4CAF50", state="normal")
+        self.btn_finish.config(state="disabled")
         self.lbl_status.config(text="待機中...")
         self.target_time = None
         self.reload_time = None
@@ -429,6 +449,7 @@ class YouTubeTimeEstimatorApp:
                 if best is None or width < best[0]:
                     best = (width, names)
         valid = self.estimate_precision is not None and 0 <= self.estimate_precision <= 51
+        self.finish_ready = best is not None and valid
         keep = set(best[1]) if best is not None and (not final or valid) else set()
         if not final and observations:
             keep.update(item["screenshot"] for item in observations[-3:])
@@ -572,11 +593,14 @@ class YouTubeTimeEstimatorApp:
                         f"スクリーンショット取得: {filename} "
                         f"(ズレ: {diff:.3f}秒, 表示: {relative_text or '取得失敗'})"
                     )
-                    self.record_observation(
-                        actual_capture_time, relative_text, filename
-                    )
-                    self.count += 1
-                    self.prune_images()
+                    with self.capture_lock:
+                        if not self.running:
+                            break
+                        self.record_observation(
+                            actual_capture_time, relative_text, filename
+                        )
+                        self.count += 1
+                        self.prune_images()
                     if not self.should_continue(datetime.now(), relative_text):
                         break
                 except Exception as e:

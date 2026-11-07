@@ -35,6 +35,7 @@ class RetentionTests(unittest.TestCase):
         self.capture(80, "2時間前", "extra.png")
         self.capture(90, "2時間前", "extra2.png")
         self.capture(100, "2時間前", "extra3.png")
+        self.assertTrue(self.app.finish_ready)
         self.app.prune_images(final=True)
         self.assertEqual(self.images(), {"old.png", "before.png", "after.png", "latest.png"})
         self.assertTrue(Path(self.app.observations_file).exists())
@@ -53,6 +54,7 @@ class RetentionTests(unittest.TestCase):
         self.capture(0, "1時間前", "before.png")
         self.capture(52, "2時間前", "after.png")
         self.capture(57, "2時間前", "after_next.png")
+        self.assertFalse(self.app.finish_ready)
         self.app.prune_images(final=True)
         self.assertEqual(self.images(), set())
 
@@ -60,6 +62,7 @@ class RetentionTests(unittest.TestCase):
         self.capture(-5, "1時間前", "before_prev.png")
         self.capture(0, "1時間前", "before.png")
         self.capture(50, "2時間前", "after.png")
+        self.assertFalse(self.app.finish_ready)
         self.app.prune_images(final=True)
         self.assertFalse(self.images())
 
