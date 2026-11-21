@@ -107,9 +107,23 @@ class RetentionTests(unittest.TestCase):
         expected = Path(self.tmp.name) / "2026-10-30_10.00" / "example"
         self.assertEqual(Path(self.app.output_dir), expected.resolve())
         self.assertFalse(source.exists())
+        self.assertFalse(source.parent.exists())
         self.assertEqual({p.name for p in expected.iterdir()}, {"a.png", "b.png", "c.png", "d.png", "observations.tsv", "estimated_post_time.txt"})
         self.assertEqual(Path(self.app.observations_file).parent, expected.resolve())
         self.app.organize_output_directory()  # 再呼び出しでも移動しない
+
+    def test_move_preserves_nonempty_original_url_directory(self):
+        self.capture(0, "1時間前", "a.png")
+        self.capture(50, "2時間前", "b.png")
+        source = Path(self.app.output_dir)
+        other = source.parent / "other_run"
+        other.mkdir()
+        (other / "keep.txt").write_text("keep")
+        self.app.organize_output_directory()
+        self.assertFalse(source.exists())
+        self.assertTrue(source.parent.exists())
+        self.assertEqual((other / "keep.txt").read_text(), "keep")
+        self.assertTrue(Path(self.app.output_dir).exists())
 
     def test_failure_keeps_original_directory(self):
         source = self.app.output_dir

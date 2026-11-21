@@ -484,6 +484,17 @@ class YouTubeTimeEstimatorApp:
         self.observations_file = str(destination / "observations.tsv")
         self.estimate_file = str(destination / "estimated_post_time.txt")
         self.log(f"保存先確定: {destination}")
+        # 検証済みの元URLフォルダーだけを対象にし、空の場合に限り削除する。
+        # rmdirは中身があると失敗するため、別実行のファイルを削除しない。
+        try:
+            source.parent.rmdir()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass  # 他の実行結果が残る場合や使用中の場合はそのまま残す。
+        else:
+            self.log(f"空の元フォルダーを削除しました: {source.parent}")
+
 
     def should_continue(self, now, relative_text=""):
         if relative_text:
