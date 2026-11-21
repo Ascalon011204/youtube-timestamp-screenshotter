@@ -97,6 +97,39 @@ class RetentionTests(unittest.TestCase):
             self.app.prune_images(final=True)
         self.assertEqual(outside.read_bytes(), b"safe")
 
+    def test_success_moves_four_images_and_metadata_in_date_url_order(self):
+        for seconds, label, name in [(0, "1時間前", "a.png"), (5, "1時間前", "b.png"), (55, "2時間前", "c.png"), (60, "2時間前", "d.png")]:
+            self.capture(seconds, label, name)
+        source = Path(self.app.output_dir)
+        self.app.prune_images(final=True)
+        self.app.organize_output_directory()
+        expected = Path(self.tmp.name) / "2026-10-30_10.00" / "example"
+        self.assertEqual(Path(self.app.output_dir), expected.resolve())
+        self.assertFalse(source.exists())
+        self.assertEqual({p.name for p in expected.iterdir()}, {"a.png", "b.png", "c.png", "d.png", "observations.tsv", "estimated_post_time.txt"})
+        self.assertEqual(Path(self.app.observations_file).parent, expected.resolve())
+        self.app.organize_output_directory()  # 再呼び出しでも移動しない
+
+    def test_failure_keeps_original_directory(self):
+        source = self.app.output_dir
+        for width in (None, 51.001):
+            self.app.estimate_precision = width
+            self.app.organize_output_directory()
+            self.assertEqual(self.app.output_dir, source)
+            self.assertTrue(Path(source).exists())
+
+    def test_destination_collision_preserves_both_results(self):
+        self.capture(0, "1時間前", "a.png")
+        self.capture(51, "2時間前", "b.png")
+        source = Path(self.app.output_dir)
+        destination = Path(self.tmp.name) / self.app.estimated_post_time.strftime("%Y-%m-%d_%H.%M") / "example"
+        destination.mkdir(parents=True)
+        (destination / "existing.txt").write_text("preserve")
+        self.app.organize_output_directory()
+        self.assertTrue(source.exists())
+        self.assertEqual((destination / "existing.txt").read_text(), "preserve")
+        self.assertEqual(self.app.output_dir, str(source))
+
     def test_session_directories_are_unique(self):
         old = self.app.output_dir
         self.app.prepare_output_directory("https://www.youtube.com/post/example")

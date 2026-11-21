@@ -28,6 +28,7 @@ class YouTubeTimeEstimatorApp:
         self.max_count = 180
         self.finish_ready = False
         self.estimate_precision = None
+        self.estimated_post_time = None
         self.check_deadline = None
         self.extension_started = False
         self.latest_relative_text = ""
@@ -184,6 +185,7 @@ class YouTubeTimeEstimatorApp:
             return
         self.finish_ready = False
         self.estimate_precision = None
+        self.estimated_post_time = None
         self.check_deadline = None
         self.extension_started = False
         self.latest_relative_text = ""
@@ -370,6 +372,7 @@ class YouTubeTimeEstimatorApp:
 
     def update_estimate_file(self):
         self.estimate_precision = None
+        self.estimated_post_time = None
         observations = self.load_observations()
         if not observations:
             return
@@ -398,6 +401,7 @@ class YouTubeTimeEstimatorApp:
             estimated = earliest + (latest - earliest) / 2
             precision = (latest - earliest).total_seconds()
             self.estimate_precision = precision
+            self.estimated_post_time = estimated
             lines.extend(
                 [
                     f"推定投稿時刻: {estimated.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}",
@@ -465,6 +469,37 @@ class YouTubeTimeEstimatorApp:
                 self.log(f"画像削除に失敗: {name}: {error}")
         if final:
             self.log(f"画像整理完了: 保持対象 {len(keep)}枚（推定幅51秒以下かつ切り替わり前2枚・後2枚の計4枚がある場合のみ保存）。")
+
+    def organize_output_directory(self):
+        """成功時だけ、推定投稿日時 / URL識別子 の順に実行フォルダーを移す。"""
+        if (self.estimate_precision is None or not 0 <= self.estimate_precision <= 51
+                or self.estimated_post_time is None):
+            return
+        root = Path(self.screenshot_dir).resolve()
+        source = Path(self.output_dir).resolve()
+        key = self.get_output_key(self.current_url)
+        destination = root / self.estimated_post_time.strftime("%Y-%m-%d_%H.%M") / key
+        destination = destination.resolve()
+        if source == destination:
+            return
+        # 移動対象・移動先がscreenshots配下に収まることを確認する。
+        if (source.parent != root / key or not source.name.startswith("main5_")
+                or destination.parent.parent != root):
+            self.log("保存先整理を中止: 想定外のフォルダーパスです。")
+            return
+        if destination.exists():
+            self.log(f"保存先整理を中止: 同じ日時・URLの保存先が存在します。上書きせず今回の結果は {source} に残します。")
+            return
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(destination)
+        except OSError as error:
+            self.log(f"保存先整理に失敗しました。元の保存先を確認してください: {source}: {error}")
+            return
+        self.output_dir = str(destination)
+        self.observations_file = str(destination / "observations.tsv")
+        self.estimate_file = str(destination / "estimated_post_time.txt")
+        self.log(f"保存先確定: {destination}")
 
     def should_continue(self, now, relative_text=""):
         if relative_text:
@@ -609,6 +644,7 @@ class YouTubeTimeEstimatorApp:
         finally:
             try:
                 self.prune_images(final=True)
+                self.organize_output_directory()
             finally:
                 try:
                     if self.driver:
