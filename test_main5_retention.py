@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -129,6 +130,44 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue(source.exists())
         self.assertEqual((destination / "existing.txt").read_text(), "preserve")
         self.assertEqual(self.app.output_dir, str(source))
+
+    def test_process_stops_after_four_and_moves_without_another_capture(self):
+        app = self.app
+        app.running = True
+        app.fixed_hours = 5
+        app.root = Mock()
+        app.capture_lock = threading.Lock()
+        app.count = 0
+        app.finish_ready = False
+        app.prepare_output_directory = Mock(return_value="example")
+        driver = Mock()
+        app.init_browser = Mock(return_value=driver)
+        app.get_next_times = Mock(side_effect=lambda now: (now + timedelta(seconds=10), now))
+        app.wait_until = Mock(return_value=True)
+        app.extract_relative_time = Mock(side_effect=["1時間前"] * 4 + ["2時間前"] * 4)
+        capture_index = [0]
+        def save(path):
+            # テストでは実時間を待たないため一意の名前を使う。
+            Path(path).write_bytes(b"image")
+            return True
+        driver.save_screenshot.side_effect = save
+        original_record = app.record_observation
+        def record(actual, text, name):
+            i = capture_index[0]
+            unique = f"capture{i}.png"
+            (Path(app.output_dir) / name).rename(Path(app.output_dir) / unique)
+            app.session_images.discard(name)
+            app.session_images.add(unique)
+            original_record(self.now + timedelta(seconds=[0, 5, 55, 60][i]), text, unique)
+            capture_index[0] += 1
+        app.record_observation = record
+        app.process_loop("https://www.youtube.com/post/example")
+        self.assertEqual(driver.save_screenshot.call_count, 4)
+        self.assertEqual(driver.get.call_count, 4)
+        driver.quit.assert_called_once()
+        self.assertEqual(Path(app.output_dir), (Path(self.tmp.name) / "2026-10-30_10.00" / "example").resolve())
+        self.assertEqual(len(self.images()), 4)
+        app.root.after.assert_called_once_with(0, app.stop_process)
 
     def test_session_directories_are_unique(self):
         old = self.app.output_dir
