@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import tkinter as tk
 from tkinter import messagebox
 from selenium import webdriver
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.options import Options
 
@@ -223,8 +224,8 @@ class YouTubeTimeEstimatorApp:
         )
         target = next(candidate for candidate in candidates if candidate > now)
 
-        # リロード時刻はターゲットの3秒前
-        reload_time = target - timedelta(seconds=3)
+        # リロード時刻はターゲットの4秒前
+        reload_time = target - timedelta(seconds=4)
         return target, reload_time
 
     def get_output_key(self, url):
@@ -539,6 +540,7 @@ class YouTubeTimeEstimatorApp:
     def init_browser(self):
         self.log("ブラウザを起動しています...")
         options = Options()
+        options.page_load_strategy = "eager"
         options.add_argument('--headless')  # 画面非表示
         options.add_argument('--remote-debugging-port=0')  # 同時起動時もポートを個別に割り当てる
         options.add_argument('--disable-gpu')
@@ -548,11 +550,50 @@ class YouTubeTimeEstimatorApp:
         try:
             # Selenium標準の管理機能を使い、webdriver-managerの共有ロックに依存しない。
             driver = webdriver.Chrome(options=options)
-            driver.implicitly_wait(10)
+            driver.command_executor.client_config.timeout = 15
+            driver.set_page_load_timeout(10)
+            driver.set_script_timeout(5)
+            driver.implicitly_wait(0)
             return driver
         except Exception as e:
             self.log(f"ブラウザ初期化エラー: {e}")
             return None
+
+    def load_for_capture(self, url):
+        """全画像の読込完了を待たず、今回読み込んだページの投稿時刻を確認する。"""
+        try:
+            self.driver.get(url)
+        except TimeoutException:
+            self.log("ページ読み込みが10秒を超えました。今回は観測せず再試行します。")
+            self.driver.execute_script("window.stop();")
+            return False
+        until = time.monotonic() + 10
+        while self.running and self.should_continue(datetime.now()):
+            relative_text = self.extract_relative_time()
+            if relative_text:
+                return self.should_continue(datetime.now(), relative_text)
+            if time.monotonic() >= until:
+                self.log("投稿時刻が取得できないため、今回は観測せず再試行します。")
+                return False
+            time.sleep(0.1)
+        return False
+
+    def close_browser(self):
+        if self.driver:
+            try:
+                self.driver.quit()
+            except Exception as error:
+                self.log(f"ブラウザ終了時エラー: {error}")
+            finally:
+                self.driver = None
+
+    def recover_browser(self):
+        self.close_browser()
+        if not self.running or not self.should_continue(datetime.now()):
+            return False
+        self.log("ブラウザーとの接続を再作成します。")
+        self.driver = self.init_browser()
+        return self.driver is not None
 
     def process_loop(self, url):
         output_key = self.prepare_output_directory(url)
@@ -564,7 +605,7 @@ class YouTubeTimeEstimatorApp:
                 "エラー", "ブラウザの起動に失敗しました。ログを確認してください。"))
             return
 
-        is_first_access = True
+        consecutive_errors = 0
         self.check_deadline = datetime.now() + timedelta(hours=self.fixed_hours if self.fixed_hours is not None else 1)
 
         try:
@@ -578,47 +619,43 @@ class YouTubeTimeEstimatorApp:
                 if not self.wait_until(self.reload_time, 0.05):
                     break
 
-                # リロード実行フェーズ
+                # 切断時も例外を外へ漏らさず、期限確認後に再接続する。
+                target = self.target_time
                 try:
-                    if is_first_access:
-                        self.log("初回アクセス中...")
-                        self.driver.get(url)
-                        is_first_access = False
-                    else:
-                        self.log("リロード実行")
-                        self.driver.get(url) # リフレッシュよりも確実な再読み込みのためgetを使用
-                except Exception as e:
-                    self.log(f"ページ読み込みエラー: {e}")
-                    # エラーでもリトライできるように進める
-
-                # 撮影タイミングを逃しても、日単位の表示は直ちに検知する。
-                relative_text = self.extract_relative_time()
-                if not self.should_continue(datetime.now(), relative_text):
-                    break
-
-                # リロード完了後、現在の時刻をチェックし、ターゲット時刻を過ぎていないか確認
-                now_after_reload = datetime.now()
-                if now_after_reload >= self.target_time:
-                    self.log("missed timing: リロードに時間がかかりすぎました。")
+                    self.log("リロード実行")
+                    if not self.load_for_capture(url):
+                        continue
+                except Exception as error:
+                    self.log(f"ページ取得エラー: {error}")
+                    consecutive_errors += 1
+                    if consecutive_errors >= 3 or not self.recover_browser():
+                        self.log("復旧できないため処理を終了します。")
+                        break
                     continue
 
                 # 撮影待機フェーズ (高頻度監視)
-                if not self.wait_until(self.target_time, 0.005):
+                if not self.wait_until(target, 0.005):
                     break
 
                 # 撮影実行フェーズ (ターゲット時刻ジャスト)
                 actual_capture_time = datetime.now()
                 # ファイル名はターゲット時刻を基準にする (00秒、05秒、55秒)
-                filename_time_str = self.target_time.strftime("%Y%m%d%H%M%S")
+                filename_time_str = actual_capture_time.strftime("%Y%m%d%H%M%S_%f")
                 filename = f"{filename_time_str}_{output_key}.png"
                 filepath = os.path.join(self.output_dir, filename)
 
                 try:
+                    relative_text = self.extract_relative_time()
+                    if not relative_text or not self.running or not self.should_continue(datetime.now(), relative_text):
+                        continue
+                    actual_capture_time = datetime.now()
                     self.session_images.add(filename)
                     if not self.driver.save_screenshot(filepath):
                         raise OSError("スクリーンショット保存失敗")
-                    relative_text = self.extract_relative_time()
-                    diff = (actual_capture_time - self.target_time).total_seconds()
+                    diff = (actual_capture_time - target).total_seconds()
+                    consecutive_errors = 0
+                    if diff > 0.1:
+                        self.log(f"予定より{diff:.3f}秒遅れて撮影。実際の観測時刻で推定します。")
                     self.log(
                         f"スクリーンショット取得: {filename} "
                         f"(ズレ: {diff:.3f}秒, 表示: {relative_text or '取得失敗'})"
@@ -638,6 +675,9 @@ class YouTubeTimeEstimatorApp:
                         break
                 except Exception as e:
                     self.log(f"スクリーンショット保存エラー: {e}")
+                    consecutive_errors += 1
+                    if consecutive_errors >= 3 or not self.recover_browser():
+                        break
 
         finally:
             try:
@@ -645,8 +685,7 @@ class YouTubeTimeEstimatorApp:
                 self.organize_output_directory()
             finally:
                 try:
-                    if self.driver:
-                        self.driver.quit()
+                    self.close_browser()
                 finally:
                     self.driver = None
                     self.log("ブラウザを終了しました。")

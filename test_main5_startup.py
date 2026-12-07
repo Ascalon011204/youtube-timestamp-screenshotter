@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import Mock, patch
+from selenium.common.exceptions import TimeoutException, InvalidSessionIdException
 from main5 import YouTubeTimeEstimatorApp
 
 class StartupTests(unittest.TestCase):
@@ -11,7 +12,50 @@ class StartupTests(unittest.TestCase):
             kwargs = chrome.call_args.kwargs
             self.assertNotIn("service", kwargs)
             self.assertIn("--remote-debugging-port=0", kwargs["options"].arguments)
-            chrome.return_value.implicitly_wait.assert_called_once_with(10)
+            chrome.return_value.implicitly_wait.assert_called_once_with(0)
+            chrome.return_value.set_page_load_timeout.assert_called_once_with(10)
+            self.assertEqual(kwargs["options"].page_load_strategy, "eager")
+
+    def test_navigation_timeout_never_uses_stale_timestamp(self):
+        app = YouTubeTimeEstimatorApp.__new__(YouTubeTimeEstimatorApp)
+        app.driver = Mock()
+        app.log = Mock()
+        app.extract_relative_time = Mock()
+        app.driver.get.side_effect = TimeoutException("slow")
+        self.assertFalse(app.load_for_capture("https://www.youtube.com/post/test"))
+        app.extract_relative_time.assert_not_called()
+        app.driver.execute_script.assert_called_once_with("window.stop();")
+
+    def test_ready_page_is_accepted_without_waiting_for_images(self):
+        app = YouTubeTimeEstimatorApp.__new__(YouTubeTimeEstimatorApp)
+        app.running = True
+        app.driver = Mock()
+        app.should_continue = Mock(return_value=True)
+        app.extract_relative_time = Mock(return_value="10時間前")
+        self.assertTrue(app.load_for_capture("https://www.youtube.com/post/test"))
+
+    def test_recovery_replaces_dead_session(self):
+        app = YouTubeTimeEstimatorApp.__new__(YouTubeTimeEstimatorApp)
+        old = Mock()
+        old.quit.side_effect = InvalidSessionIdException("closed")
+        app.driver = old
+        app.log = Mock()
+        app.running = True
+        app.should_continue = Mock(return_value=True)
+        replacement = Mock()
+        app.init_browser = Mock(return_value=replacement)
+        self.assertTrue(app.recover_browser())
+        self.assertIs(app.driver, replacement)
+
+    def test_expired_run_does_not_restart_browser(self):
+        app = YouTubeTimeEstimatorApp.__new__(YouTubeTimeEstimatorApp)
+        app.driver = Mock()
+        app.running = True
+        app.log = Mock()
+        app.should_continue = Mock(return_value=False)
+        app.init_browser = Mock()
+        self.assertFalse(app.recover_browser())
+        app.init_browser.assert_not_called()
 
     def test_url_completion(self):
         for raw in ("www.youtube.com/post/abc", "youtube.com/post/abc", "//www.youtube.com/post/abc"):
