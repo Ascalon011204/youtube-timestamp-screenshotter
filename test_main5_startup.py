@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 from selenium.common.exceptions import TimeoutException, InvalidSessionIdException
 from main5 import YouTubeTimeEstimatorApp
@@ -56,6 +57,29 @@ class StartupTests(unittest.TestCase):
         app.init_browser = Mock()
         self.assertFalse(app.recover_browser())
         app.init_browser.assert_not_called()
+
+    def test_late_reload_does_not_capture(self):
+        app = YouTubeTimeEstimatorApp.__new__(YouTubeTimeEstimatorApp)
+        app.prepare_output_directory = Mock(return_value="test")
+        app.log = Mock()
+        driver = Mock()
+        app.init_browser = Mock(return_value=driver)
+        app.fixed_hours = 1
+        app.running = True
+        app.root = Mock()
+        app.should_continue = Mock(return_value=True)
+        app.get_next_times = Mock(return_value=(datetime.now()-timedelta(seconds=9), datetime.now()-timedelta(seconds=13)))
+        app.wait_until = Mock(return_value=True)
+        def load(url):
+            app.running = False
+            return True
+        app.load_for_capture = load
+        app.prune_images = Mock()
+        app.organize_output_directory = Mock()
+        app.process_loop("https://www.youtube.com/post/test")
+        driver.save_screenshot.assert_not_called()
+        self.assertTrue(any("missed timing" in call.args[0] for call in app.log.call_args_list))
+        driver.quit.assert_called_once()
 
     def test_url_completion(self):
         for raw in ("www.youtube.com/post/abc", "youtube.com/post/abc", "//www.youtube.com/post/abc"):

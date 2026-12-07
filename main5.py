@@ -633,6 +633,10 @@ class YouTubeTimeEstimatorApp:
                         break
                     continue
 
+                if datetime.now() >= target:
+                    self.log("missed timing: リロードに時間がかかりすぎました。")
+                    continue
+
                 # 撮影待機フェーズ (高頻度監視)
                 if not self.wait_until(target, 0.005):
                     break
@@ -640,22 +644,17 @@ class YouTubeTimeEstimatorApp:
                 # 撮影実行フェーズ (ターゲット時刻ジャスト)
                 actual_capture_time = datetime.now()
                 # ファイル名はターゲット時刻を基準にする (00秒、05秒、55秒)
-                filename_time_str = actual_capture_time.strftime("%Y%m%d%H%M%S_%f")
+                filename_time_str = target.strftime("%Y%m%d%H%M%S")
                 filename = f"{filename_time_str}_{output_key}.png"
                 filepath = os.path.join(self.output_dir, filename)
 
                 try:
-                    relative_text = self.extract_relative_time()
-                    if not relative_text or not self.running or not self.should_continue(datetime.now(), relative_text):
-                        continue
-                    actual_capture_time = datetime.now()
                     self.session_images.add(filename)
                     if not self.driver.save_screenshot(filepath):
                         raise OSError("スクリーンショット保存失敗")
+                    relative_text = self.extract_relative_time()
                     diff = (actual_capture_time - target).total_seconds()
                     consecutive_errors = 0
-                    if diff > 0.1:
-                        self.log(f"予定より{diff:.3f}秒遅れて撮影。実際の観測時刻で推定します。")
                     self.log(
                         f"スクリーンショット取得: {filename} "
                         f"(ズレ: {diff:.3f}秒, 表示: {relative_text or '取得失敗'})"
